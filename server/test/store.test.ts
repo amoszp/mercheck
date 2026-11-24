@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { OpError, Store } from "../src/store";
 
 const ME = 1;
@@ -35,7 +39,7 @@ test("import cleans bad input", () => {
   store.importState(ME, { lists: [{ id: "l", name: "  ", items: [{ id: "a", name: "Eggs", quantity: 2.6, checked: "no" }] }] });
   const [list] = store.getState(ME).lists;
   assert.equal(list.name, "Untitled");
-  assert.deepEqual(list.items[0], { id: "a", name: "Eggs", checked: true, quantity: 3 });
+  assert.deepEqual(list.items[0], { id: "a", name: "Eggs", checked: true, quantity: 3, picks: 0 });
   assert.throws(() => new Store(":memory:").importState(ME, { nope: true }), OpError);
 });
 
@@ -47,8 +51,8 @@ test("item operations", () => {
   store.apply(ME, { type: "setQuantity", listId: "l1", itemId: "i2", quantity: 5 });
   store.apply(ME, { type: "deleteItem", listId: "l1", itemId: "i2" });
   assert.deepEqual(store.getState(ME).lists[0].items, [
-    { id: "i1", name: "Milk", checked: false, quantity: 1 },
-    { id: "i3", name: "Free-range eggs", checked: true, quantity: 1 },
+    { id: "i1", name: "Milk", checked: false, quantity: 1, picks: 0 },
+    { id: "i3", name: "Free-range eggs", checked: true, quantity: 1, picks: 1 },
   ]);
   store.apply(ME, { type: "restoreItem", listId: "l1", index: 1, item: { id: "i2", name: "Bread", checked: false, quantity: 5 } });
   assert.deepEqual(store.getState(ME).lists[0].items.map((i) => i.id), ["i1", "i2", "i3"]);
@@ -91,4 +95,53 @@ test("a failed operation changes nothing", () => {
     OpError
   );
   assert.deepEqual(store.getState(ME).lists.map((l) => l.id), ["l1", "l2"]);
+});
+
+test("marking an item to buy counts a pick; restart, undo and unmarking don't", () => {
+  const store = seeded();
+  const picks = () => Object.fromEntries(store.getState(ME).lists[0].items.map((i) => [i.id, i.picks]));
+  const check = (itemId: string, checked: boolean) =>
+    store.apply(ME, { type: "setItemChecked", listId: "l1", itemId, checked });
+
+  check("i2", true); // collected -> to buy
+  check("i2", true); // already to buy: no second pick
+  check("i2", false);
+  check("i2", true);
+  assert.deepEqual(picks(), { i1: 0, i2: 2 });
+
+  check("i1", false);
+  store.apply(ME, { type: "restartList", listId: "l1" });
+  store.apply(ME, { type: "setChecked", listId: "l1", checked: { i1: false, i2: true } });
+  assert.deepEqual(picks(), { i1: 0, i2: 2 });
+
+  // A new item starts "to buy" with one pick; the app can't send its own count.
+  store.apply(ME, { type: "addItem", listId: "l1", item: { id: "i3", name: "Eggs", picks: 50 } });
+  assert.equal(picks().i3, 1);
+
+  // Undoing a delete keeps the count the item had.
+  const removed = store.getState(ME).lists[0].items.find((i) => i.id === "i2");
+  store.apply(ME, { type: "deleteItem", listId: "l1", itemId: "i2" });
+  store.apply(ME, { type: "restoreItem", listId: "l1", index: 1, item: removed });
+  assert.equal(picks().i2, 2);
+});
+
+test("an older database gets the picks column with 0", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mercheck-"));
+  const path = join(dir, "old.db");
+  const old = new DatabaseSync(path);
+  old.exec(`
+    CREATE TABLE lists (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE items (id TEXT PRIMARY KEY, list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE, name TEXT NOT NULL, checked INTEGER NOT NULL, quantity INTEGER NOT NULL, position INTEGER NOT NULL);
+    INSERT INTO lists VALUES ('l1', 1, 'Shop', 0, '2026-10-16T00:00:00.000Z');
+    INSERT INTO items VALUES ('i1', 'l1', 'Milk', 0, 1, 0);
+  `);
+  old.close();
+
+  const store = new Store(path);
+  assert.deepEqual(store.getState(ME).lists[0].items, [{ id: "i1", name: "Milk", checked: false, quantity: 1, picks: 0 }]);
+  store.apply(ME, { type: "setItemChecked", listId: "l1", itemId: "i1", checked: true });
+  assert.equal(store.getState(ME).lists[0].items[0].picks, 1);
+  store.close();
+  new Store(path).close(); // opening it again doesn't try to add the column twice
+  rmSync(dir, { recursive: true, force: true });
 });

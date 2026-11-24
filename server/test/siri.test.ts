@@ -50,6 +50,8 @@ test("one match: confirm, then mark", () => {
   assert.match(answer.speak, /Leche Semi sin lactosa/);
   assert.match(apply(store, ME, answer.options[0].option).speak, /^Hecho/);
   assert.equal(store.getState(ME).lists[0].items[0].checked, true);
+  // Marked by voice counts as a pick, same as in the app.
+  assert.equal(store.getState(ME).lists[0].items[0].picks, 1);
 });
 
 test("plurals and accents still match", () => {

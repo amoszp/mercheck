@@ -7,10 +7,11 @@ import ItemRow from './ItemRow.jsx';
 
 const cardTransition = { type: 'spring', stiffness: 260, damping: 28 };
 
-// Items still to buy come first; collected ones sink to the bottom.
+// Items still to buy come first. Below them, the ones marked most often rise
+// to the top, so regulars are close at hand; ties keep the list's own order.
 const sortItems = (items) => [
   ...items.filter((item) => item.checked),
-  ...items.filter((item) => !item.checked),
+  ...items.filter((item) => !item.checked).sort((a, b) => (b.picks ?? 0) - (a.picks ?? 0)),
 ];
 
 export default function ListCard({ list, isActive, autoEdit, showQuantity, actions }) {

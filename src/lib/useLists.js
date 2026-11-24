@@ -171,7 +171,7 @@ export function useLists(initialState, onSignedOut) {
     (listId, name) => {
       const trimmed = name.trim();
       if (!trimmed) return;
-      const item = { id: createId(), name: trimmed, checked: true, quantity: 1 };
+      const item = { id: createId(), name: trimmed, checked: true, quantity: 1, picks: 1 };
       setData((prev) => mapList(prev, listId, (list) => ({ ...list, items: [...list.items, item] })));
       send({ type: 'addItem', listId, item });
     },
@@ -193,7 +193,14 @@ export function useLists(initialState, onSignedOut) {
       const item = findItem(dataRef.current, listId, itemId);
       if (!item) return;
       const checked = !item.checked;
-      setData((prev) => mapItem(prev, listId, itemId, (i) => ({ ...i, checked })));
+      // Marking it "to buy" is one more pick (the server counts the same way).
+      setData((prev) =>
+        mapItem(prev, listId, itemId, (i) => ({
+          ...i,
+          checked,
+          picks: (i.picks ?? 0) + (checked && !i.checked ? 1 : 0),
+        })),
+      );
       send({ type: 'setItemChecked', listId, itemId, checked });
     },
     [send],

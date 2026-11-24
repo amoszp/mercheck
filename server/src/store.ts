@@ -8,6 +8,8 @@ export interface Item {
   /** true = still to buy (same meaning as in the app). */
   checked: boolean;
   quantity: number;
+  /** How many times the item has been marked "to buy" (sorts often-bought items up). */
+  picks: number;
 }
 
 export interface List {
@@ -51,13 +53,26 @@ function cleanIndex(value: unknown): number {
   return Number.isInteger(n) && n >= 0 ? n : Number.MAX_SAFE_INTEGER;
 }
 
+function cleanPicks(value: unknown): number {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 1_000_000) : 0;
+}
+
+/** An item as given (import, restore): its pick count is kept as it was. */
 function cleanItem(raw: any): Item {
   return {
     id: cleanId(raw?.id),
     name: cleanName(raw?.name),
     checked: raw?.checked !== false,
     quantity: cleanQuantity(raw?.quantity ?? 1),
+    picks: cleanPicks(raw?.picks),
   };
+}
+
+/** A new item: added "to buy", that's its first pick. */
+function newItem(raw: any): Item {
+  const item = cleanItem(raw);
+  return { ...item, picks: item.checked ? 1 : 0 };
 }
 
 function cleanList(raw: any): List {
@@ -97,6 +112,11 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS items_list ON items(list_id, position);
     `);
+    // Added 2026-11: databases created before then get the column with 0 for every item.
+    const columns = this.db.prepare("PRAGMA table_info(items)").all() as { name: string }[];
+    if (!columns.some((c) => c.name === "picks")) {
+      this.db.exec("ALTER TABLE items ADD COLUMN picks INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   getState(userId: number): State {
@@ -104,7 +124,7 @@ export class Store {
       .prepare("SELECT id, name FROM lists WHERE user_id = ? ORDER BY position, created_at")
       .all(userId) as { id: string; name: string }[];
     const itemsStmt = this.db.prepare(
-      "SELECT id, name, checked, quantity FROM items WHERE list_id = ? ORDER BY position"
+      "SELECT id, name, checked, quantity, picks FROM items WHERE list_id = ? ORDER BY position"
     );
     return {
       lists: lists.map((list) => ({
@@ -115,6 +135,7 @@ export class Store {
           name: row.name,
           checked: row.checked === 1,
           quantity: row.quantity,
+          picks: row.picks,
         })),
       })),
     };
@@ -156,7 +177,7 @@ export class Store {
           this.db.prepare("UPDATE items SET checked = 1 WHERE list_id = ?").run(op.listId);
           break;
         case "setChecked": {
-          // Undo of a restart: puts back each item's previous state.
+          // Undo of a restart: puts back each item's previous state (not a pick).
           this.ownList(userId, op.listId);
           const stmt = this.db.prepare("UPDATE items SET checked = ? WHERE id = ? AND list_id = ?");
           for (const [itemId, checked] of Object.entries(op.checked ?? {})) {
@@ -166,7 +187,7 @@ export class Store {
         }
         case "addItem":
           this.ownList(userId, op.listId);
-          this.insertItem(op.listId, cleanItem(op.item), Number.MAX_SAFE_INTEGER);
+          this.insertItem(op.listId, newItem(op.item), Number.MAX_SAFE_INTEGER);
           break;
         case "restoreItem":
           this.ownList(userId, op.listId);
@@ -178,7 +199,14 @@ export class Store {
           break;
         case "setItemChecked":
           this.ownItem(userId, op.listId, op.itemId);
-          this.db.prepare("UPDATE items SET checked = ? WHERE id = ?").run(op.checked === false ? 0 : 1, op.itemId);
+          if (op.checked === false) {
+            this.db.prepare("UPDATE items SET checked = 0 WHERE id = ?").run(op.itemId);
+          } else {
+            // A pick only when it actually goes from collected to "to buy".
+            this.db
+              .prepare("UPDATE items SET picks = picks + (1 - checked), checked = 1 WHERE id = ?")
+              .run(op.itemId);
+          }
           break;
         case "setQuantity":
           this.ownItem(userId, op.listId, op.itemId);
@@ -229,8 +257,8 @@ export class Store {
     if (this.db.prepare("SELECT 1 FROM items WHERE id = ?").get(item.id)) throw new OpError("item already exists");
     const position = this.openSlot("items", "list_id", listId, index);
     this.db
-      .prepare("INSERT INTO items (id, list_id, name, checked, quantity, position) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(item.id, listId, item.name, item.checked ? 1 : 0, item.quantity, position);
+      .prepare("INSERT INTO items (id, list_id, name, checked, quantity, picks, position) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(item.id, listId, item.name, item.checked ? 1 : 0, item.quantity, item.picks, position);
   }
 
   /** Makes room at `index` (clamped to the end) and returns the position to use. */
