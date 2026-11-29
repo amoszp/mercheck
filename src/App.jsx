@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { Plus } from 'lucide-react';
 import Dock from './components/Dock.jsx';
 import ListCard from './components/ListCard.jsx';
+import OfflineBadge from './components/OfflineBadge.jsx';
 import SettingsMenu from './components/SettingsMenu.jsx';
 import Toast from './components/Toast.jsx';
 import { useLists } from './lib/useLists.js';
@@ -11,8 +12,8 @@ import { useSettings } from './lib/settings.js';
 const cardTransition = { type: 'spring', stiffness: 260, damping: 28 };
 
 function App({ user, initialState, onSignOut, onSignedOut }) {
-  const lists = useLists(initialState, onSignedOut);
-  const { data, toast, dismissToast, runUndo, addList } = lists;
+  const lists = useLists(user, initialState, { onSignedOut });
+  const { data, toast, dismissToast, runUndo, addList, notify, offline, pending, syncedAt, sync } = lists;
   const [settings, updateSettings] = useSettings();
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -116,6 +117,15 @@ function App({ user, initialState, onSignOut, onSignedOut }) {
 
   const handleAddList = () => setNewListId(addList());
 
+  // Signing out empties this device, so changes still waiting must reach the server first.
+  const handleSignOut = async () => {
+    if (pending > 0 && !(await sync())) {
+      notify(`Can’t sign out yet: ${pending} ${pending === 1 ? 'change' : 'changes'} not uploaded`);
+      return;
+    }
+    onSignOut();
+  };
+
   return (
     <div className="relative flex h-dvh flex-col overflow-hidden">
       <div className="aurora" aria-hidden>
@@ -163,8 +173,9 @@ function App({ user, initialState, onSignOut, onSignedOut }) {
       </main>
 
       <footer className="relative z-10 flex items-center justify-center gap-2 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-1">
+        {offline && <OfflineBadge pending={pending} syncedAt={syncedAt} onPress={notify} />}
         <Dock lists={data.lists} activeIndex={active} onSelect={scrollToIndex} />
-        <SettingsMenu settings={settings} onChange={updateSettings} user={user} onSignOut={onSignOut} />
+        <SettingsMenu settings={settings} onChange={updateSettings} user={user} onSignOut={handleSignOut} />
       </footer>
 
       <Toast toast={toast} onUndo={runUndo} onDismiss={dismissToast} />

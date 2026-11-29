@@ -151,6 +151,20 @@ export function createRouter(store: Store): Router {
     })
   );
 
+  // Changes the app saved while offline, sent together in order (see Store.applyBatch).
+  router.post(
+    "/ops/batch",
+    wrap((req, res) => {
+      const ops = req.body?.ops;
+      if (!Array.isArray(ops) || ops.length > 200) {
+        res.status(400).json({ error: "ops must be a list of at most 200 changes" });
+        return;
+      }
+      const result = store.applyBatch(req.user!.id, ops);
+      res.json({ ...result, state: store.getState(req.user!.id) });
+    })
+  );
+
   // Lists kept in the browser before accounts, copied once into an empty account.
   router.post(
     "/import",

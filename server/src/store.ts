@@ -223,6 +223,26 @@ export class Store {
     });
   }
 
+  /**
+   * Applies changes the app queued while it couldn't reach the server, in
+   * order, each on its own. One that no longer fits (its item was deleted
+   * elsewhere, or it already arrived before the answer was lost) is skipped,
+   * so the rest still go through and sending the same queue twice is harmless.
+   */
+  applyBatch(userId: number, ops: unknown): { applied: number; skipped: number } {
+    if (!Array.isArray(ops)) throw new OpError("ops are required");
+    let applied = 0;
+    for (const op of ops) {
+      try {
+        this.apply(userId, op);
+        applied += 1;
+      } catch (err) {
+        if (!(err instanceof OpError)) throw err;
+      }
+    }
+    return { applied, skipped: ops.length - applied };
+  }
+
   close(): void {
     this.db.close();
   }

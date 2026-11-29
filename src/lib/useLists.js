@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from './api.js';
+import { api, isUnreachable } from './api.js';
+import { readCopy, saveLists, saveOutbox } from './offline.js';
 import { createId } from './ids.js';
 
 const insertAt = (array, index, value) => {
@@ -22,78 +23,153 @@ const mapItem = (state, listId, itemId, fn) =>
 const findItem = (state, listId, itemId) =>
   state.lists.find((l) => l.id === listId)?.items.find((item) => item.id === itemId);
 
+const BATCH = 100;
+const RETRY_MS = 60_000;
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 /**
- * Owns the lists plus a single-slot toast. Every change shows at once and is
- * sent to the server as one operation; operations go out one at a time, in
- * order, and the server's answer replaces the local copy once nothing else is
- * waiting. Reopening the app reloads from the server, so changes made
- * elsewhere (another device, Siri) show up.
+ * Owns the lists plus a single-slot toast. Every change shows at once, is
+ * queued on the device and sent to the server in order; the server's answer
+ * replaces the local copy once nothing else is waiting. When the server can't
+ * be reached (no signal, or the domain blocked) the app keeps working on the
+ * copy saved on the device and sends the queue when it's back: on reopening,
+ * when the connection returns, and every minute. Reopening also reloads from
+ * the server, so changes made elsewhere (another device, Siri) show up.
  *
  * A toast carrying `restore` (a pure `(state) => state`) and `undoOp` is an
  * undo offer for a destructive action.
  */
-export function useLists(initialState, onSignedOut) {
+export function useLists(user, initialState, { startOffline = false, onSignedOut }) {
   const [data, setData] = useState(initialState);
   const [toast, setToast] = useState(null);
   const dataRef = useRef(data);
   dataRef.current = data;
 
-  const queue = useRef(Promise.resolve());
-  const pending = useRef(0);
+  const saved = useRef(null);
+  if (saved.current === null) saved.current = readCopy();
+  const sameUser = saved.current?.user.id === user.id;
 
-  const failed = useCallback(
-    (err) => {
-      if (err.status === 401) {
-        onSignedOut();
-        return;
-      }
-      setToast({
-        id: createId(),
-        message: err.status === 0 ? 'Offline: change not saved' : 'Couldn’t save that change',
-      });
+  const outbox = useRef(sameUser ? saved.current.outbox : []);
+  const [pending, setPending] = useState(outbox.current.length);
+  const [offline, setOffline] = useState(startOffline);
+  const offlineRef = useRef(startOffline);
+  const [syncedAt, setSyncedAt] = useState(sameUser ? saved.current.syncedAt : null);
+
+  const running = useRef(null);
+  const rerun = useRef(false);
+
+  const setQueue = useCallback((next) => {
+    outbox.current = next;
+    saveOutbox(next);
+    setPending(next.length);
+  }, []);
+
+  const markOffline = useCallback((value) => {
+    offlineRef.current = value;
+    setOffline(value);
+  }, []);
+
+  const notify = useCallback((message) => setToast({ id: createId(), message }), []);
+
+  // Every change to what's shown is kept on the device.
+  useEffect(() => {
+    saveLists(user, data, false);
+  }, [user, data]);
+
+  const adopt = useCallback(
+    (state) => {
+      setData(state);
+      saveLists(user, state, true);
+      setSyncedAt(new Date().toISOString());
     },
-    [onSignedOut],
+    [user],
   );
 
-  const reload = useCallback(() => {
-    queue.current = queue.current
-      .then(() => api.get('/api/state'))
-      .then((state) => {
-        if (pending.current === 0) setData(state);
-      })
-      .catch((err) => {
+  // Sends what's queued, then reloads. Resolves true when everything reached
+  // the server. Calls made while one is running join it (it goes round again).
+  const sync = useCallback(() => {
+    if (running.current) {
+      rerun.current = true;
+      return running.current;
+    }
+    const wasOffline = offlineRef.current;
+    const run = async () => {
+      let sent = 0;
+      let skipped = 0;
+      try {
+        do {
+          rerun.current = false;
+          while (outbox.current.length > 0) {
+            const batch = outbox.current.slice(0, BATCH);
+            let result;
+            try {
+              result = await api.post('/api/ops/batch', { ops: batch });
+            } catch (err) {
+              if (err.status === 401 || isUnreachable(err)) throw err;
+              // Refused as a whole (shouldn't happen): drop it, keep the rest.
+              setQueue(outbox.current.slice(batch.length));
+              notify('Couldn’t save some changes');
+              continue;
+            }
+            setQueue(outbox.current.slice(batch.length));
+            sent += result.applied;
+            skipped += result.skipped;
+            markOffline(false);
+            if (outbox.current.length === 0) adopt(result.state);
+          }
+          if (sent === 0) {
+            const state = await api.get('/api/state');
+            markOffline(false);
+            if (outbox.current.length === 0) adopt(state);
+          }
+        } while (rerun.current || outbox.current.length > 0);
+        if (wasOffline && sent > 0) {
+          notify(
+            skipped > 0
+              ? `Back online: ${plural(sent, 'change', 'changes')} saved, ${skipped} no longer applied`
+              : `Back online: ${plural(sent, 'change', 'changes')} saved`,
+          );
+        }
+        return true;
+      } catch (err) {
         if (err.status === 401) onSignedOut();
-      });
-  }, [onSignedOut]);
+        else if (isUnreachable(err)) markOffline(true);
+        return false;
+      } finally {
+        running.current = null;
+      }
+    };
+    running.current = run();
+    return running.current;
+  }, [adopt, markOffline, notify, onSignedOut, setQueue]);
 
   const send = useCallback(
     (op) => {
-      pending.current += 1;
-      queue.current = queue.current
-        .then(() => api.post('/api/ops', op))
-        .then(
-          (state) => {
-            pending.current -= 1;
-            if (pending.current === 0) setData(state);
-          },
-          (err) => {
-            pending.current -= 1;
-            failed(err);
-            // Show what the server really has instead of the unsaved change.
-            reload();
-          },
-        );
+      setQueue([...outbox.current, op]);
+      sync();
     },
-    [failed, reload],
+    [setQueue, sync],
   );
 
+  // Check in on open, on coming back to the app, when the connection returns,
+  // and every minute while offline or while changes are waiting.
   useEffect(() => {
+    sync();
     const onVisible = () => {
-      if (document.visibilityState === 'visible') reload();
+      if (document.visibilityState === 'visible') sync();
     };
+    const timer = setInterval(() => {
+      if (offlineRef.current || outbox.current.length > 0) sync();
+    }, RETRY_MS);
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [reload]);
+    window.addEventListener('online', sync);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', sync);
+    };
+  }, [sync]);
 
   const offerUndo = useCallback((message, restore, undoOp) => {
     setToast({ id: createId(), message, restore, undoOp });
@@ -242,6 +318,11 @@ export function useLists(initialState, onSignedOut) {
   return {
     data,
     toast,
+    notify,
+    offline,
+    pending,
+    syncedAt,
+    sync,
     dismissToast,
     runUndo,
     addList,

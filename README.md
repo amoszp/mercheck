@@ -27,6 +27,7 @@ The value isn't any single list — it's not having to juggle five different not
 - **Inline editing** — rename lists and items in place, no separate edit screen
 - **Installable PWA** — add it to your home screen and it opens like a native app, icon and all
 - **Accounts and sync** — sign in and your lists follow you to every device; reopening the app picks up changes made elsewhere
+- **Works offline** — the lists are kept on the device, so the app opens and you can tick items off with no connection; changes upload when it's back
 - **Voice shortcuts** — an API for phone shortcuts (e.g. Siri) to mark an item as needed or add it, by voice
 
 ## Stack
@@ -58,7 +59,7 @@ server/
 
 ## How the app talks to the server
 
-Every change shows at once and is sent as one small operation (`POST /api/ops`, e.g. `{ type: "setItemChecked", listId, itemId, checked }`); operations go out one at a time and the server answers with the full state. `GET /api/state` returns all of the user's lists and is reloaded whenever the app comes back to the foreground.
+Every change shows at once and is queued on the device as one small operation (e.g. `{ type: "setItemChecked", listId, itemId, checked }`). The queue goes out in order through `POST /api/ops/batch` (`{ ops: [...] }`, at most 200), which applies each change on its own, skips any that no longer fit (an item deleted elsewhere, or a change that already arrived), and answers with `{ applied, skipped, state }`, so sending the same queue twice is harmless. `POST /api/ops` (one operation) still works. `GET /api/state` returns all of the user's lists and is reloaded whenever the app comes back to the foreground. When the server can't be reached, the app opens on the copy kept in the browser, marks itself offline and retries on reopening, when the connection returns and every minute; signing out waits until the queue is empty.
 
 Lists saved in a browser by earlier versions (local storage) are imported once, the first time an account with no lists signs in on that browser (`POST /api/import`). The old copy is left in place as a backup.
 

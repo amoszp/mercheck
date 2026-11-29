@@ -145,3 +145,39 @@ test("an older database gets the picks column with 0", () => {
   new Store(path).close(); // opening it again doesn't try to add the column twice
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("offline changes replay in order, and sending the same queue twice changes nothing more", () => {
+  const store = seeded();
+  const queue = [
+    { type: "addList", list: { id: "l3", name: "Weekend" } },
+    { type: "addItem", listId: "l3", item: { id: "i9", name: "Coffee", checked: true, quantity: 1 } },
+    { type: "setItemChecked", listId: "l1", itemId: "i2", checked: true },
+    { type: "setQuantity", listId: "l1", itemId: "i2", quantity: 4 },
+    { type: "deleteItem", listId: "l1", itemId: "i1" },
+  ];
+  assert.deepEqual(store.applyBatch(ME, queue), { applied: 5, skipped: 0 });
+  const once = store.getState(ME);
+  assert.deepEqual(once.lists.map((l) => l.name), ["Shop", "Pets", "Weekend"]);
+  assert.deepEqual(once.lists[2].items.map((i) => i.name), ["Coffee"]);
+  assert.deepEqual(once.lists[0].items, [{ id: "i2", name: "Bread", checked: true, quantity: 4, picks: 1 }]);
+
+  // The answer got lost and the app sends the whole queue again.
+  assert.deepEqual(store.applyBatch(ME, queue), { applied: 2, skipped: 3 });
+  assert.deepEqual(store.getState(ME), once);
+});
+
+test("a queued change that no longer fits is skipped, the rest still apply", () => {
+  const store = seeded();
+  store.apply(ME, { type: "deleteItem", listId: "l1", itemId: "i1" }); // deleted elsewhere meanwhile
+  const result = store.applyBatch(ME, [
+    { type: "setItemChecked", listId: "l1", itemId: "i1", checked: false },
+    { type: "renameItem", listId: "l1", itemId: "i2", name: "Rye bread" },
+    { type: "renameList", listId: "l1", name: "Hacked" }, // fine: own list
+  ]);
+  assert.deepEqual(result, { applied: 2, skipped: 1 });
+  assert.equal(store.getState(ME).lists[0].items[0].name, "Rye bread");
+  // Another user's queue can't touch these lists.
+  assert.deepEqual(store.applyBatch(OTHER, [{ type: "deleteList", listId: "l1" }]), { applied: 0, skipped: 1 });
+  assert.equal(store.getState(ME).lists.length, 2);
+  assert.throws(() => store.applyBatch(ME, "nope"), OpError);
+});
