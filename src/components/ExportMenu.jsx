@@ -98,8 +98,8 @@ export default function ExportMenu({ lists, activeListId }) {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96 }}
             transition={{ duration: 0.14 }}
-            style={{ transformOrigin: 'bottom right' }}
-            className="glass glass-strong absolute bottom-full right-0 z-40 mb-3 flex max-h-[70vh] w-[min(90vw,23rem)] flex-col rounded-2xl p-3"
+            style={{ transformOrigin: 'bottom center' }}
+            className="glass glass-strong fixed inset-x-4 bottom-[calc(max(1rem,env(safe-area-inset-bottom))+4rem)] z-40 mx-auto flex max-h-[70vh] max-w-sm flex-col rounded-2xl p-3"
           >
             {lists.length > 1 && (
               <>

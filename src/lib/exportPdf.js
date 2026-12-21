@@ -82,11 +82,19 @@ export async function exportListPdf(title, items) {
 
   if (navigator.canShare?.({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title });
+      // `canShare` saying yes is no guarantee `share` ever settles: some
+      // browsers report support but have no working share target behind it,
+      // which otherwise leaves the caller (and its "busy" button) hanging
+      // forever with no error. A share that's really happening resolves or
+      // rejects in well under this.
+      await Promise.race([
+        navigator.share({ files: [file], title }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('share-timeout')), 15_000)),
+      ]);
       return true;
     } catch (err) {
       if (err?.name === 'AbortError') return false; // the user dismissed the share sheet
-      // Sharing itself failed (rare): fall through to a plain download.
+      // Sharing itself failed or never settled: fall through to a plain download.
     }
   }
 
