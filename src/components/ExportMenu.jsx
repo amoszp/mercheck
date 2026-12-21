@@ -23,13 +23,14 @@ export default function ExportMenu({ lists, activeListId }) {
 
   const list = lists.find((l) => l.id === listId) ?? null;
 
-  // Switching lists (including the first pick on open) resets the title and
-  // the selection to that list's own name and items, all included by default.
+  // Switching lists (including the first pick on open) resets the title to
+  // the list's own name and the selection to whatever's still pending (not
+  // yet collected) — what you'd actually want someone else to go buy.
   const pickList = (id) => {
     const next = lists.find((l) => l.id === id) ?? null;
     setListId(next?.id ?? null);
     setTitle(next?.name ?? '');
-    setSelected(new Set((next?.items ?? []).map((item) => item.id)));
+    setSelected(new Set((next?.items ?? []).filter((item) => item.checked).map((item) => item.id)));
   };
 
   const openMenu = () => {
