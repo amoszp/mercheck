@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Plus } from 'lucide-react';
 import Dock from './components/Dock.jsx';
+import ExportMenu from './components/ExportMenu.jsx';
 import ListCard from './components/ListCard.jsx';
 import OfflineBadge from './components/OfflineBadge.jsx';
 import SettingsMenu from './components/SettingsMenu.jsx';
@@ -175,6 +176,7 @@ function App({ user, initialState, onSignOut, onSignedOut }) {
       <footer className="relative z-10 flex items-center justify-center gap-2 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-1">
         {offline && <OfflineBadge pending={pending} syncedAt={syncedAt} onPress={notify} />}
         <Dock lists={data.lists} activeIndex={active} onSelect={scrollToIndex} />
+        <ExportMenu lists={data.lists} activeListId={data.lists[active]?.id} />
         <SettingsMenu settings={settings} onChange={updateSettings} user={user} onSignOut={handleSignOut} />
       </footer>
 

@@ -3,6 +3,17 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      // jsPDF only needs these for its unused `.html()` renderer; stubbing
+      // them out keeps the PDF export feature (plain text + checkboxes)
+      // lightweight instead of pulling ~450 kB of html2canvas/dompurify/canvg
+      // into the offline-cached bundle.
+      html2canvas: '/src/lib/unused-jspdf-html-stub.js',
+      dompurify: '/src/lib/unused-jspdf-html-stub.js',
+      canvg: '/src/lib/unused-jspdf-html-stub.js',
+    },
+  },
   plugins: [
     react(),
     VitePWA({
