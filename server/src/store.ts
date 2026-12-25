@@ -1,6 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { randomBytes } from "node:crypto";
+
+const VOICE_TOKEN_RE = /^[a-f0-9]{48}$/;
 
 export interface Item {
   id: string;
@@ -111,12 +114,46 @@ export class Store {
         position INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS items_list ON items(list_id, position);
+      CREATE TABLE IF NOT EXISTS voice_tokens (
+        token TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      );
     `);
     // Added 2026-11: databases created before then get the column with 0 for every item.
     const columns = this.db.prepare("PRAGMA table_info(items)").all() as { name: string }[];
     if (!columns.some((c) => c.name === "picks")) {
       this.db.exec("ALTER TABLE items ADD COLUMN picks INTEGER NOT NULL DEFAULT 0");
     }
+  }
+
+  // ---------- Siri voice token ----------
+  // A dedicated, revocable token for the GET /siri/say and /siri/answer shortcuts,
+  // separate from the account's real API key so the key itself never has to sit in a URL.
+
+  voiceToken(userId: number): string | null {
+    return (this.db.prepare("SELECT token FROM voice_tokens WHERE user_id = ?").get(userId) as { token: string } | undefined)?.token ?? null;
+  }
+
+  enableVoice(userId: number): string {
+    const existing = this.voiceToken(userId);
+    if (existing) return existing;
+    const token = randomBytes(24).toString("hex");
+    this.db
+      .prepare("INSERT INTO voice_tokens (token, user_id, created_at) VALUES (?, ?, ?)")
+      .run(token, userId, new Date().toISOString());
+    return token;
+  }
+
+  /** Revokes the old token; the next enableVoice() issues a fresh one. */
+  rotateVoice(userId: number): string {
+    this.db.prepare("DELETE FROM voice_tokens WHERE user_id = ?").run(userId);
+    return this.enableVoice(userId);
+  }
+
+  userIdForVoiceToken(token: string): number | null {
+    if (!VOICE_TOKEN_RE.test(token)) return null;
+    return (this.db.prepare("SELECT user_id FROM voice_tokens WHERE token = ?").get(token) as { user_id: number } | undefined)?.user_id ?? null;
   }
 
   getState(userId: number): State {

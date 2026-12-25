@@ -76,10 +76,10 @@ Both routes take a per-user API key from the account service in `Authorization: 
 
 Matching ignores case and accents, accepts part of a name ("milk" finds "Semi-skimmed milk") and simple plurals.
 
-**Plain-text conversation** (for a minimal shortcut made of web addresses only, no headers or body). The key goes in `?key=` and every answer is a `text/plain` sentence, errors included (`401` for a bad key).
+**Plain-text conversation** (for a minimal shortcut made of web addresses only, no headers or body). The address needs a **voice token**, never the account's real API key: `GET /api/siri/token` (signed in) returns `{ token }`, creating one the first time; `POST /api/siri/token/rotate` revokes it and issues a new one if a Shortcut URL ever leaks. The token goes in `?token=` and every answer is a `text/plain` sentence, errors included (`401` for an unknown or revoked token).
 
-- `GET /api/siri/say?key=…&text=…` — looks the item up like `lookup`. One option: answers the yes/no question. Several: the question followed by a numbered list ("1: … 2: …"). Nothing to do: just says why.
-- `GET /api/siri/answer?key=…&text=…` — "sí"/"no", a number ("el dos", "3"), or part of a choice's name ("batido", a list name) carries it out and answers what was done. The open question lasts 10 minutes.
+- `GET /api/siri/say?token=…&text=…` — looks the item up like `lookup`. One option: answers the yes/no question. Several: the question followed by a numbered list ("1: … 2: …"). Nothing to do: just says why.
+- `GET /api/siri/answer?token=…&text=…` — "sí"/"no", a number ("el dos", "3"), or part of a choice's name ("batido", a list name) carries it out and answers what was done. The open question lasts 10 minutes.
 - Several items in one sentence (`"leche, pan y arena en Anodesin"`, split on commas and "y") are handled together: each goes to its closest match (or is created, in the list named after it), the whole plan is read back once, and one answer runs it — "sí", or the list name for new items that didn't name one.
 
 ## Development

@@ -10,8 +10,6 @@ import {
   requireUser,
   setSessionCookie,
   signup,
-  type User,
-  verify,
 } from "./auth";
 import * as siri from "./siri";
 import * as voice from "./voice";
@@ -100,37 +98,50 @@ export function createRouter(store: Store): Router {
   );
 
   // ---------- voice (minimal iPhone Shortcut: plain text in, plain text out) ----------
-  // GET so the shortcut needs nothing but a web address; the API key comes as
-  // ?key= and every answer is a sentence for Siri to read, errors included.
+  // GET so the shortcut needs nothing but a web address. The shortcut's ?token=
+  // is a dedicated, revocable voice token (see /siri/token below) — never the
+  // account's real API key, so a leaked Shortcut URL can't be used for anything else.
 
-  const voiceRoute = (handle: (user: User, text: string) => string) =>
-    async (req: Request, res: Response, next: NextFunction) => {
+  const voiceRoute = (handle: (userId: number, text: string) => string) =>
+    (req: Request, res: Response) => {
       res.set("Cache-Control", "no-store").type("text/plain; charset=utf-8");
-      const key = typeof req.query.key === "string" ? req.query.key.trim() : "";
+      const token = typeof req.query.token === "string" ? req.query.token.trim() : "";
+      const userId = token ? store.userIdForVoiceToken(token) : null;
+      if (!userId) {
+        res.status(401).send("No reconozco este atajo. Vuelve a activarlo desde la app.");
+        return;
+      }
       try {
-        const user = key ? await verify(key) : null;
-        if (!user) {
-          res.status(401).send("No reconozco la clave de este atajo.");
-          return;
-        }
-        res.send(handle(user, voice.queryText(req.query.text)));
+        res.send(handle(userId, voice.queryText(req.query.text)));
       } catch (err) {
-        if (err instanceof AccountsUnavailable) {
-          res.status(503).send("Mercheck no puede comprobar tu clave ahora mismo. Prueba en un rato.");
-          return;
-        }
         if (err instanceof OpError) {
           res.status(400).send("Eso ya no existe en tus listas. No he cambiado nada.");
           return;
         }
-        next(err);
+        throw err;
       }
     };
 
-  router.get("/siri/say", voiceRoute((user, text) => voice.say(store, user.id, text)));
-  router.get("/siri/answer", voiceRoute((user, text) => voice.answer(store, user.id, text)));
+  router.get("/siri/say", voiceRoute((userId, text) => voice.say(store, userId, text)));
+  router.get("/siri/answer", voiceRoute((userId, text) => voice.answer(store, userId, text)));
 
   router.use(requireUser());
+
+  // Issues (or returns) this account's voice token, so the app can build the
+  // Shortcut's web address without ever showing the real account key.
+  router.get(
+    "/siri/token",
+    wrap((req, res) => {
+      res.json({ token: store.enableVoice(req.user!.id) });
+    })
+  );
+
+  router.post(
+    "/siri/token/rotate",
+    wrap((req, res) => {
+      res.json({ token: store.rotateVoice(req.user!.id) });
+    })
+  );
 
   router.get("/auth/me", (req: Request, res: Response) => {
     res.json({ user: req.user });
